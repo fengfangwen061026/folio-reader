@@ -1,0 +1,57 @@
+appId: com.bilingual-reader.app
+productName: 双语阅读器
+copyright: Copyright © 2026
+
+# Release 资产统一由 GitHub Actions publish 作业通过 gh release 上传，禁用 electron-builder 自动发布
+publish: null
+
+directories:
+  buildResources: resources
+  output: dist
+
+# 主进程/渲染层产物 + 图标资源 + 运行时依赖（pdfjs-dist 等）
+files:
+  - out/**
+  - resources/icon.png
+  - package.json
+  - '!**/*.map'
+
+# 打包时注入的构建与 GitHub 仓库元数据（供客户端检查更新）
+extraResources:
+  - from: resources
+    to: .
+    filter:
+      - build-info.json
+
+# mac / win / linux 三平台安装包（英文文件名避免 GitHub Release 资产名转义）
+mac:
+  icon: resources/icon.icns
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: bilingual-reader-${version}-mac-${arch}.${ext}
+
+win:
+  icon: resources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: bilingual-reader-${version}-win-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+
+linux:
+  icon: resources/icon.png
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  category: Office
+  artifactName: bilingual-reader-${version}-linux-${arch}.${ext}

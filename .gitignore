@@ -1,0 +1,17 @@
+# macOS / editor / Python
+.DS_Store
+*.log
+__pycache__/
+*.pyc
+
+# Node & Electron build artifacts
+node_modules/
+build/
+app/out/
+app/dist/
+app/resources/build-info.json
+app/tests/**/*-bundle.mjs
+
+# Local tool scratch
+.claude/
+app/.claude/

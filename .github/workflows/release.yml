@@ -1,0 +1,222 @@
+name: Build and Publish Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发版标签（如 v0.1.0；留空则使用 v<app/package.json version>）'
+        required: false
+        type: string
+      prerelease:
+        description: '标记为预发布（Pre-release）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate and Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install JS dependencies
+        run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm --prefix app ci --no-audit --no-fund
+
+      - name: Run typecheck, smoke tests, and Vite build
+        run: |
+          npm --prefix app run typecheck
+          npm --prefix app run test:smoke
+          npm --prefix app run build
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "JSON.parse(require('fs').readFileSync('app/package.json','utf8')).version")"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${PKG_VER}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [ "${INPUT_PRERELEASE:-false}" = "true" ] || [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG}, version=${VERSION}, prerelease=${PRERELEASE}"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            os: macos-latest
+            script: build:mac
+            artifact_pattern: app/dist/bilingual-reader-*.dmg
+          - platform: win
+            os: windows-latest
+            script: build:win
+            artifact_pattern: app/dist/bilingual-reader-*.exe
+          - platform: linux
+            os: ubuntu-latest
+            script: build:linux
+            artifact_pattern: app/dist/bilingual-reader-*.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        shell: bash
+        run: npm --prefix app ci --no-audit --no-fund
+
+      - name: Sync version and build installers
+        shell: bash
+        env:
+          READER_GITHUB_REPO: ${{ github.repository }}
+          READER_RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          READER_COMMIT_SHA: ${{ github.sha }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # 未配置签名/公证密钥时，GitHub Actions 会注入空字符串环境变量；
+          # 必须显式 unset，避免 electron-builder 将空 CSC_LINK 解析为当前目录路径而报错
+          if [ -z "${CSC_LINK:-}" ]; then unset CSC_LINK; fi
+          if [ -z "${CSC_KEY_PASSWORD:-}" ]; then unset CSC_KEY_PASSWORD; fi
+          if [ -z "${APPLE_ID:-}" ]; then unset APPLE_ID; fi
+          if [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then unset APPLE_APP_SPECIFIC_PASSWORD; fi
+          if [ -z "${APPLE_TEAM_ID:-}" ]; then unset APPLE_TEAM_ID; fi
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          node app/scripts/write-build-info.mjs --sync-version "$RELEASE_VERSION"
+          npm --prefix app run "${{ matrix.script }}"
+          ls -lh app/dist/
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.platform }}
+          path: ${{ matrix.artifact_pattern }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## 双语阅读器 ${TAG}
+
+          ### 安装包说明
+
+          - **macOS (Apple Silicon / M 系列)**：\`bilingual-reader-${VERSION}-mac-arm64.dmg\`
+          - **macOS (Intel)**：\`bilingual-reader-${VERSION}-mac-x64.dmg\`
+          - **Windows (x64)**：\`bilingual-reader-${VERSION}-win-x64.exe\`
+          - **Linux (x64)**：\`bilingual-reader-${VERSION}-linux-x86_64.AppImage\`
+          - **校验文件**：\`SHA256SUMS.txt\`
+
+          ### 首次打开提示（未签名构建）
+
+          - **macOS**：将应用拖入 \`/Applications\` 后，若系统提示「无法验证开发者」或「已损坏」，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
+            \`\`\`bash
+            xattr -cr "/Applications/双语阅读器.app"
+            \`\`\`
+          - **Windows**：若出现 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+          - **Linux**：赋予可执行权限后运行 \`chmod +x bilingual-reader-${VERSION}-linux-x86_64.AppImage\`。
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "双语阅读器 ${TAG}" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            EXTRA_ARGS=()
+            if [ "$PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "双语阅读器 ${TAG}" \
+              --notes-file release-notes.md \
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+          fi

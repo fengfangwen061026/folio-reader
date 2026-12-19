@@ -1,0 +1,43 @@
+{
+  "name": "bilingual-reader",
+  "version": "0.0.1",
+  "private": true,
+  "description": "双语对照阅读器（英译中）· Mac 首发",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
+    "typecheck:web": "vue-tsc --noEmit -p tsconfig.web.json --composite false",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "test:smoke": "node scripts/run-smoke.mjs",
+    "test": "npm run test:smoke",
+    "build:mac": "npm run build && npm run build:info && electron-builder --mac --publish never",
+    "build:win": "npm run build && npm run build:info && electron-builder --win --publish never",
+    "build:linux": "npm run build && npm run build:info && electron-builder --linux --publish never",
+    "build:all": "npm run build && npm run build:info && electron-builder -mwl --publish never",
+    "build:info": "node scripts/write-build-info.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.2",
+    "pdfjs-dist": "^4.10.38",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@electron-toolkit/tsconfig": "^1.0.1",
+    "@types/node": "^22.9.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "typescript": "^5.6.3",
+    "vue-tsc": "^2.1.10"
+  },
+  "author": "fengfuwan",
+  "homepage": "https://github.com/fengfangwen061026/folio-reader#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fengfangwen061026/folio-reader.git"
+  }
+}

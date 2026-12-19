@@ -1,0 +1,9 @@
+# app 目录
+.DS_Store
+out
+dist
+resources/build-info.json
+node_modules
+*.log
+tests/**/*-bundle.mjs
+.claude
